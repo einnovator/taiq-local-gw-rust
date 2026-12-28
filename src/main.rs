@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, env, fs, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tower_http::cors::{Any, CorsLayer};
+mod grpc_bridge;
 
 #[derive(Clone, Deserialize)]
 struct Config {
@@ -103,9 +104,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState { client });
     let app = Router::new().route("/health/live", get(live)).route("/health/ready", get(ready))
         .route("/{*path}", axum::routing::any(proxy)).layer(cors).with_state(state);
-    let port = env::var("TAIQ_GATEWAY_PORT").unwrap_or_else(|_| "8087".into());
+    let port: u16 = env::var("TAIQ_GATEWAY_PORT").unwrap_or_else(|_| "8087".into()).parse()?;
+    let grpc_port: u16 = env::var("TAIQ_GATEWAY_GRPC_PORT")
+        .unwrap_or_else(|_| port.checked_add(1).unwrap_or(0).to_string()).parse()?;
+    if grpc_port == 0 { return Err("No gRPC port available".into()); }
+    if grpc_port == port { return Err("A separate gRPC port is required".into()); }
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
-    axum::serve(listener, app).await?;
+    tokio::try_join!(
+        async { axum::serve(listener, app).await.map_err(|error| error.to_string()) },
+        async { grpc_bridge::serve("0.0.0.0", grpc_port, port).await
+            .map_err(|error| error.to_string()) }
+    ).map_err(std::io::Error::other)?;
     Ok(())
 }
 

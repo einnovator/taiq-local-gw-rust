@@ -15,3 +15,7 @@ the already verified client token instead.
 
 Build and test with `cargo test` and `cargo build --release`. Docker builds use
 the committed Cargo lockfile.
+
+The gateway also listens for gRPC on `TAIQ_GATEWAY_GRPC_PORT` (HTTP port + 1
+by default). `taiq.transport.v1.Bridge` in `proto/bridge.proto` exposes the
+same token and route checks through unary `Call` and server-streaming `Stream`.

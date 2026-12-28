@@ -1,0 +1,11 @@
+syntax = "proto3";
+package taiq.transport.v1;
+
+// The JSON bytes contain method, path, headers and body_base64 for requests,
+// or status, headers and body_base64 for responses.
+message Envelope { bytes json = 1; }
+
+service Bridge {
+  rpc Call(Envelope) returns (Envelope);
+  rpc Stream(Envelope) returns (stream Envelope);
+}
