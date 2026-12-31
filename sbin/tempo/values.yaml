@@ -1,0 +1,4 @@
+traces:
+  otlp:
+    http:
+      enabled: true

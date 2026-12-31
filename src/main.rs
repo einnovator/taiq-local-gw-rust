@@ -7,6 +7,7 @@ use std::{collections::HashMap, env, fs, sync::Arc, time::Duration};
 use subtle::ConstantTimeEq;
 use tower_http::cors::{Any, CorsLayer};
 mod grpc_bridge;
+mod tracing;
 
 #[derive(Clone, Deserialize)]
 struct Config {
@@ -21,15 +22,22 @@ struct Config {
     allowed_paths: Vec<String>,
     #[serde(default)]
     cors_origins: Vec<String>,
+    #[serde(default)]
+    traces: tracing::TraceConfig,
 }
 fn default_health() -> String { "/health".into() }
 fn default_paths() -> Vec<String> { ["v1/chat/completions", "v1/completions", "v1/embeddings", "v1/models", "v1/messages", "api/generate", "api/chat", "api/embed", "api/tags"].map(str::to_owned).to_vec() }
 
 fn load_config() -> Result<Config, String> {
     let cfg: Config = if let Ok(path) = env::var("TAIQ_GATEWAY_CONFIG_FILE") {
-        serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
+        let contents = fs::read(&path).map_err(|e| e.to_string())?;
+        if path.ends_with(".yaml") || path.ends_with(".yml") { serde_yaml::from_slice(&contents).map_err(|e| e.to_string())? }
+        else { serde_json::from_slice(&contents).map_err(|e| e.to_string())? }
     } else if let Ok(json) = env::var("TAIQ_GATEWAY_CONFIG_JSON") {
         serde_json::from_str(&json).map_err(|e| e.to_string())?
+    } else if env::var("TAIQ_BOOTSTRAP_JSON").is_err() && fs::metadata("config/config.yaml").is_ok() {
+        let contents = fs::read("config/config.yaml").map_err(|e| e.to_string())?;
+        serde_yaml::from_slice(&contents).map_err(|e| e.to_string())?
     } else {
         let legacy = env::var("TAIQ_BOOTSTRAP_JSON").map_err(|e| e.to_string())?;
         let values: serde_json::Value = serde_json::from_str(&legacy).map_err(|e| e.to_string())?;
@@ -45,6 +53,8 @@ fn load_config() -> Result<Config, String> {
     };
     if !cfg.upstream_url.starts_with("http://") || cfg.upstream_url.contains('@') || cfg.upstream_url.contains('?') || cfg.upstream_url.contains('#') || cfg.upstream_url[7..].contains('/') { return Err("Gateway upstream must be an HTTP origin".into()); }
     if cfg.token_hashes.iter().any(|h| h.len() != 64 || !h.chars().all(|c| c.is_ascii_hexdigit())) { return Err("Invalid token hash".into()); }
+    let mut cfg = cfg;
+    cfg.traces = tracing::load_override(cfg.traces)?;
     Ok(cfg)
 }
 
@@ -74,19 +84,34 @@ async fn ready(State(state): State<Arc<AppState>>) -> Response {
 }
 async fn proxy(State(state): State<Arc<AppState>>, Path(path): Path<String>, method: Method, headers: HeaderMap, body: Bytes) -> Response {
     let Ok(cfg) = load_config() else { return error(StatusCode::SERVICE_UNAVAILABLE, "Gateway config unavailable"); };
-    if !authorized(&headers, &cfg) { return error(StatusCode::UNAUTHORIZED, "Invalid endpoint token"); }
-    if !cfg.allowed_paths.contains(&path) || path.contains("..") { return error(StatusCode::NOT_FOUND, "Inference route not found"); }
-    if body.len() > 10_000_000 { return error(StatusCode::PAYLOAD_TOO_LARGE, "Inference request exceeds 10 MB"); }
+    let mut trace = tracing::Capture::new(&cfg.traces, &method, &path, &headers, &cfg.endpoint_id, &body);
+    if !authorized(&headers, &cfg) { trace.finish(401, HeaderMap::new(), Vec::new(), Some("Invalid endpoint token")); trace.send(state.client.clone()); return error(StatusCode::UNAUTHORIZED, "Invalid endpoint token"); }
+    if !cfg.allowed_paths.contains(&path) || path.contains("..") { trace.finish(404, HeaderMap::new(), Vec::new(), Some("Inference route not found")); trace.send(state.client.clone()); return error(StatusCode::NOT_FOUND, "Inference route not found"); }
+    if body.len() > 10_000_000 { trace.finish(413, HeaderMap::new(), Vec::new(), Some("Inference request exceeds 10 MB")); trace.send(state.client.clone()); return error(StatusCode::PAYLOAD_TOO_LARGE, "Inference request exceeds 10 MB"); }
     let mut request = state.client.request(method, format!("{}/{}", cfg.upstream_url, path)).body(body.to_vec()).timeout(Duration::from_secs(120));
     if let Some(content_type) = headers.get("content-type") { request = request.header("content-type", content_type); }
     if let Ok(native_key) = env::var("TAIQ_ENGINE_API_KEY") { request = request.bearer_auth(native_key); }
     else if env::var("TAIQ_FORWARD_CLIENT_TOKEN").as_deref() == Ok("true") {
         if let Some(token) = headers.get("authorization") { request = request.header("authorization", token); }
     }
-    let response = match request.send().await { Ok(response) => response, Err(_) => return error(StatusCode::BAD_GATEWAY, "Engine request failed") };
+    let response = match request.send().await { Ok(response) => response, Err(_) => { trace.finish(502, HeaderMap::new(), Vec::new(), Some("Engine request failed")); trace.send(state.client.clone()); return error(StatusCode::BAD_GATEWAY, "Engine request failed") } };
     let status = response.status();
+    let response_headers = response.headers().clone();
     let content_type = response.headers().get("content-type").cloned();
-    let stream = response.bytes_stream().map(|chunk| chunk.map_err(std::io::Error::other));
+    let client = state.client.clone();
+    let stream = async_stream::stream! {
+        let mut upstream = response.bytes_stream();
+        let mut collected = Vec::new();
+        let mut failed = false;
+        while let Some(chunk) = upstream.next().await {
+            match chunk {
+                Ok(bytes) => { trace.first_byte(); collected.extend_from_slice(&bytes); yield Ok::<_, std::io::Error>(bytes); }
+                Err(error) => { failed = true; yield Err(std::io::Error::other(error)); break; }
+            }
+        }
+        trace.finish(status.as_u16(), response_headers, collected, failed.then_some("Upstream stream failed"));
+        trace.send(client);
+    };
     let mut out = Response::builder().status(status);
     if let Some(value) = content_type { out = out.header("content-type", value); }
     out.body(Body::from_stream(stream)).unwrap_or_else(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "Response failed"))
@@ -127,7 +152,7 @@ mod tests {
         let digest = hex::encode(Sha256::digest(token.as_bytes()));
         let cfg = Config { endpoint_id: "endpoint".into(), upstream_url: "http://127.0.0.1:8000".into(),
             upstream_health: "/health".into(), token_hashes: vec![digest.clone()],
-            token_expires: HashMap::new(), allowed_paths: default_paths(), cors_origins: vec![] };
+            token_expires: HashMap::new(), allowed_paths: default_paths(), cors_origins: vec![], traces: tracing::TraceConfig::default() };
         let mut headers = HeaderMap::new();
         headers.insert("authorization", "Bearer te_example".parse().unwrap());
         assert!(authorized(&headers, &cfg));

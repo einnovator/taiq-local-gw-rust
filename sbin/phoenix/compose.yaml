@@ -1,0 +1,10 @@
+services:
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    ports:
+      - "6006:6006"
+      - "4318:4318"
+    volumes:
+      - data:/mnt/data
+volumes:
+  data:

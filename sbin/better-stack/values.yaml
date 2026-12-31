@@ -1,0 +1,7 @@
+# Managed service: no Kubernetes chart. Configure the gateway destination instead.
+traces:
+  destinations:
+    - name: better-stack
+      endpoint: https://YOUR-INGEST-ENDPOINT/v1/traces
+      headers:
+        Authorization: Bearer YOUR-INGEST-TOKEN

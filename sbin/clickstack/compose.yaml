@@ -1,0 +1,7 @@
+services:
+  clickstack:
+    image: docker.clickhouse.com/clickhouse/clickstack-all-in-one:latest
+    ports:
+      - "4318:4318"
+      - "8080:8080"
+      - "8123:8123"

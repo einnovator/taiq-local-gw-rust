@@ -53,6 +53,7 @@ fn decode(message: Envelope) -> Result<(reqwest::Method, String, reqwest::header
             .map_err(|_| Status::invalid_argument("Invalid header value"))?;
         headers.insert(name, value);
     }
+    headers.insert("x-taiq-transport", reqwest::header::HeaderValue::from_static("grpc"));
     let body = STANDARD.decode(request.body_base64)
         .map_err(|_| Status::invalid_argument("Invalid request body"))?;
     if body.len() > MAX_BODY { return Err(Status::resource_exhausted("Request exceeds 100 MiB")); }

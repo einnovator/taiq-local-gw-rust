@@ -1,0 +1,1 @@
+SigNoz now generates its multi-service Docker Compose deployment with Foundry. Follow https://signoz.io/docs/install/docker/ and run `foundryctl forge` then `foundryctl cast`. Use the official SigNoz Helm chart for Kubernetes. A single-container Compose file would omit its required ingester and ClickHouse services.

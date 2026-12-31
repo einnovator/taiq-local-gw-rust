@@ -1,0 +1,5 @@
+collector:
+  service:
+    otlp:
+      http:
+        port: 4318

@@ -1,0 +1,5 @@
+Trace destinations accept OTLP/HTTP JSON at `/v1/traces`. Use `docker compose -f sbin/<system>/compose.yaml up -d` for the single-container examples. Configure authentication headers in the gateway traces destinations. For Kubernetes, use each vendor's official Helm chart with the adjacent `values.yaml` as a starting point.
+
+SigNoz and Langfuse require multiple services. Use their official generated Compose installations and Helm charts; the single-image examples were intentionally omitted. Better Stack is managed and has no local Compose or Helm deployment.
+
+Gateway destination examples (substitute reachable hostnames and credentials): Tempo, SigNoz, Jaeger, ClickStack and Phoenix expose `http://HOST:4318/v1/traces`; OpenObserve uses `http://HOST:5080/api/default/v1/traces` with Basic auth; Langfuse uses `http://HOST:3000/api/public/otel/v1/traces` with Basic auth. Better Stack uses the OTLP URL issued by your account. Exposed ports and authentication requirements vary by chart release.

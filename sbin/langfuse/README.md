@@ -1,0 +1,1 @@
+Run `./launch.ps1` after installing Git and Docker Compose. Review Langfuse's official self-hosting guide for required secrets and first-run initialization: https://langfuse.com/self-hosting/deployment/docker-compose . Use the official Langfuse Helm chart with `values.yaml` for Kubernetes.

@@ -1,0 +1,6 @@
+services:
+  jaeger:
+    image: jaegertracing/jaeger:2.16.0
+    ports:
+      - "4318:4318"
+      - "16686:16686"
